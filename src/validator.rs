@@ -17,6 +17,8 @@ pub enum ValidationError {
     InvalidDateFormat(String),
     #[error("Voucher amount {0} exceeds safety limit of {1}")]
     ExceedsMaxVoucherAmount(Decimal, Decimal),
+    #[error("Daily total {0} exceeds max_daily_total limit of {1}")]
+    ExceedsMaxDailyTotal(Decimal, Decimal),
     #[error(
         "Unsupported voucher type '{0}'. Allowed: Purchase, Sales, Journal, Payment, Receipt."
     )]
@@ -91,6 +93,34 @@ pub fn validate_draft(draft: &VoucherDraft, safety: &SafetyConfig) -> Result<(),
         validate_bill_allocations(allocations, &draft.entries)?;
     }
 
+    Ok(())
+}
+
+/// Computes the single-side voucher total from balanced entries.
+pub fn draft_total_amount(draft: &VoucherDraft) -> Decimal {
+    draft
+        .entries
+        .iter()
+        .filter(|e| e.amount > Decimal::ZERO)
+        .map(|e| e.amount)
+        .sum()
+}
+
+/// Enforces safety.max_daily_total against existing drafts for the same voucher date.
+pub fn validate_daily_total(
+    draft: &VoucherDraft,
+    existing_daily_total: Decimal,
+    safety: &SafetyConfig,
+) -> Result<(), ValidationError> {
+    let max_daily =
+        Decimal::from_f64_retain(safety.max_daily_total).unwrap_or(Decimal::from(500000));
+    let candidate_total = existing_daily_total + draft_total_amount(draft);
+    if candidate_total > max_daily {
+        return Err(ValidationError::ExceedsMaxDailyTotal(
+            candidate_total,
+            max_daily,
+        ));
+    }
     Ok(())
 }
 

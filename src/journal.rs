@@ -1,5 +1,7 @@
 use crate::config::get_local_app_data_dir;
 use crate::models::{DraftStatus, VoucherDraft};
+use crate::validator::draft_total_amount;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -37,7 +39,10 @@ pub struct JournalManager {
 
 impl JournalManager {
     pub fn new() -> Result<Self, JournalError> {
-        let base_dir = get_local_app_data_dir();
+        Self::with_base_dir(get_local_app_data_dir())
+    }
+
+    pub fn with_base_dir(base_dir: PathBuf) -> Result<Self, JournalError> {
         let journal_dir = base_dir.join("journal");
         let drafts_dir = base_dir.join("drafts");
 
@@ -121,6 +126,47 @@ impl JournalManager {
         }
 
         Ok(drafts)
+    }
+
+    /// Sums voucher totals for drafts on `date` (YYYYMMDD) that count toward the daily limit.
+    pub fn daily_total_for_date(
+        &self,
+        date: &str,
+        exclude_draft_id: Option<&str>,
+        include_approved: bool,
+    ) -> Result<Decimal, JournalError> {
+        let mut total = Decimal::ZERO;
+        if !self.drafts_dir.exists() {
+            return Ok(total);
+        }
+
+        for entry in fs::read_dir(&self.drafts_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("json") {
+                if let Ok(content) = fs::read_to_string(&path) {
+                    if let Ok(draft) = serde_json::from_str::<VoucherDraft>(&content) {
+                        if draft.date != date {
+                            continue;
+                        }
+                        if exclude_draft_id.is_some_and(|ex| ex == draft.draft_id) {
+                            continue;
+                        }
+                        let counts = matches!(
+                            draft.status,
+                            DraftStatus::Committing
+                                | DraftStatus::Committed
+                                | DraftStatus::CommittedUnverified
+                        ) || (include_approved && draft.status == DraftStatus::Approved);
+                        if counts {
+                            total += draft_total_amount(&draft);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(total)
     }
 
     #[allow(dead_code)]

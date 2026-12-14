@@ -8,7 +8,7 @@ use crate::models::{
 use crate::packs::PackManager;
 use crate::tally::builder::{build_voucher_import_xml, parse_import_response};
 use crate::tally::TallyClient;
-use crate::validator::{untrusted_content_guard, validate_draft};
+use crate::validator::{untrusted_content_guard, validate_daily_total, validate_draft};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -126,9 +126,13 @@ pub struct McpServer {
 
 impl McpServer {
     pub fn new(config: Config) -> Self {
+        let journal = JournalManager::new().expect("Failed to initialize journal manager");
+        Self::with_journal(config, journal)
+    }
+
+    pub fn with_journal(config: Config, journal: JournalManager) -> Self {
         let tally = Arc::new(TallyClient::new(config.tally.clone()));
-        let journal =
-            Arc::new(JournalManager::new().expect("Failed to initialize journal manager"));
+        let journal = Arc::new(journal);
         let audit = Arc::new(AuditLogger::new());
         let packs = Arc::new(PackManager::new(
             config.packs.enable_unsigned,
@@ -1455,6 +1459,24 @@ impl McpServer {
                 }
 
                 if self.config.safety.write_mode == "auto_under_limit" {
+                    let existing_total = self
+                        .journal
+                        .daily_total_for_date(date, None, true)
+                        .unwrap_or(Decimal::ZERO);
+                    if let Err(val_err) =
+                        validate_daily_total(&draft, existing_total, &self.config.safety)
+                    {
+                        let err = ErrorResponse::new(
+                            "DAILY_LIMIT_EXCEEDED",
+                            &format!("{}", val_err),
+                            "Daily auto_under_limit total exceeded. Raise max_daily_total or use approve mode.",
+                        );
+                        return json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "isError": true, "content": [{ "type": "text", "text": serde_json::to_string(&err).unwrap() }] }
+                        });
+                    }
                     draft.status = DraftStatus::Approved;
                     draft.approved_by = Some("policy:auto_under_limit".to_string());
                 } else {
@@ -1626,6 +1648,25 @@ impl McpServer {
                                 "NOT_APPROVED",
                                 "Draft requires out-of-band approval before commit.",
                                 "Approve draft in Companion UI.",
+                            );
+                            return json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "isError": true, "content": [{ "type": "text", "text": serde_json::to_string(&err).unwrap() }] }
+                            });
+                        }
+
+                        let existing_total = self
+                            .journal
+                            .daily_total_for_date(&draft.date, Some(draft_id), false)
+                            .unwrap_or(Decimal::ZERO);
+                        if let Err(val_err) =
+                            validate_daily_total(&draft, existing_total, &self.config.safety)
+                        {
+                            let err = ErrorResponse::new(
+                                "DAILY_LIMIT_EXCEEDED",
+                                &format!("{}", val_err),
+                                "Cumulative daily total exceeds max_daily_total in config.toml.",
                             );
                             return json!({
                                 "jsonrpc": "2.0",

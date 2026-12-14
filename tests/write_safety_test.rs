@@ -2,13 +2,14 @@
 mod write_safety_tests {
     use rust_decimal::Decimal;
     use std::str::FromStr;
-    use tally_mcp::config::SafetyConfig;
+    use tally_mcp::config::{Config, SafetyConfig};
     use tally_mcp::journal::JournalManager;
+    use tally_mcp::mcp::McpServer;
     use tally_mcp::models::{
         compute_content_hash, compute_idempotency_key, DraftStatus, VoucherDraft, VoucherEntry,
     };
     use tally_mcp::tally::builder::{build_voucher_import_xml, parse_import_response};
-    use tally_mcp::validator::{validate_draft, ValidationError};
+    use tally_mcp::validator::{validate_daily_total, validate_draft, ValidationError};
 
     fn make_valid_draft() -> VoucherDraft {
         let entries = vec![
@@ -160,5 +161,111 @@ mod write_safety_tests {
             .get_draft(&draft.draft_id)
             .expect("Draft should exist");
         assert_eq!(loaded.status, DraftStatus::Approved);
+    }
+
+    #[tokio::test]
+    async fn test_daily_total_limit_enforced_in_auto_under_limit_and_commit() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "tallymcp_daily_limit_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let journal = JournalManager::with_base_dir(temp_dir.clone())
+            .expect("Failed to create temp journal");
+
+        // Pre-seed a committed draft of 400.00 on 20261012
+        let mut committed_draft = make_valid_draft();
+        committed_draft.draft_id = "d_committed_1".to_string();
+        committed_draft.status = DraftStatus::Committed;
+        committed_draft.entries = vec![
+            VoucherEntry {
+                ledger: "Hardware Purchases".to_string(),
+                amount: Decimal::from_str("-400.00").unwrap(),
+            },
+            VoucherEntry {
+                ledger: "Acme Corp".to_string(),
+                amount: Decimal::from_str("400.00").unwrap(),
+            },
+        ];
+        journal
+            .save_draft(&committed_draft)
+            .expect("save committed draft");
+
+        let mut cfg = Config::default();
+        cfg.safety.write_mode = "auto_under_limit".to_string();
+        cfg.safety.max_voucher_amount = 500.0;
+        cfg.safety.max_daily_total = 500.0;
+
+        // Direct validator check
+        let mut over_draft = make_valid_draft();
+        over_draft.draft_id = "d_over_1".to_string();
+        over_draft.entries = vec![
+            VoucherEntry {
+                ledger: "Hardware Purchases".to_string(),
+                amount: Decimal::from_str("-200.00").unwrap(),
+            },
+            VoucherEntry {
+                ledger: "Acme Corp".to_string(),
+                amount: Decimal::from_str("200.00").unwrap(),
+            },
+        ];
+        let existing = journal
+            .daily_total_for_date("20261012", None, true)
+            .unwrap();
+        assert_eq!(existing, Decimal::from_str("400.00").unwrap());
+        let val_res = validate_daily_total(&over_draft, existing, &cfg.safety);
+        assert!(matches!(
+            val_res,
+            Err(ValidationError::ExceedsMaxDailyTotal(_, _))
+        ));
+
+        // Approved draft exceeding daily limit is rejected at commit time too
+        over_draft.status = DraftStatus::Approved;
+        journal.save_draft(&over_draft).expect("save over draft");
+
+        let server = McpServer::with_journal(cfg, journal);
+
+        // Staging a 200.00 draft under auto_under_limit when 400.00 is already committed (400 + 200 > 500) must fail
+        let draft_resp = server
+            .handle_request(
+                "tools/call",
+                serde_json::json!({
+                    "name": "tally_draft_voucher",
+                    "arguments": {
+                        "company": "Acme Trading Pvt Ltd",
+                        "voucher_type": "Purchase",
+                        "date": "20261012",
+                        "number": "INV-1043",
+                        "party_ledger": "Acme Corp",
+                        "entries": [
+                            { "ledger": "Hardware Purchases", "amount": "-200.00" },
+                            { "ledger": "Acme Corp", "amount": "200.00" }
+                        ]
+                    }
+                }),
+                serde_json::json!(1),
+            )
+            .await;
+        assert_eq!(draft_resp["result"]["isError"], serde_json::json!(true));
+        let draft_err_text = draft_resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(draft_err_text.contains("DAILY_LIMIT_EXCEEDED"));
+
+        // Committing the pre-approved over-limit draft must also fail with DAILY_LIMIT_EXCEEDED
+        let commit_resp = server
+            .handle_request(
+                "tools/call",
+                serde_json::json!({
+                    "name": "tally_commit_draft",
+                    "arguments": { "draft_id": "d_over_1" }
+                }),
+                serde_json::json!(2),
+            )
+            .await;
+        assert_eq!(commit_resp["result"]["isError"], serde_json::json!(true));
+        let commit_err_text = commit_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(commit_err_text.contains("DAILY_LIMIT_EXCEEDED"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
