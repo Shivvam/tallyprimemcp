@@ -169,8 +169,8 @@ mod write_safety_tests {
             "tallymcp_daily_limit_test_{}",
             uuid::Uuid::new_v4().simple()
         ));
-        let journal = JournalManager::with_base_dir(temp_dir.clone())
-            .expect("Failed to create temp journal");
+        let journal =
+            JournalManager::with_base_dir(temp_dir.clone()).expect("Failed to create temp journal");
 
         // Pre-seed a committed draft of 400.00 on 20261012
         let mut committed_draft = make_valid_draft();

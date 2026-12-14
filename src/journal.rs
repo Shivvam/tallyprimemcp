@@ -157,7 +157,8 @@ impl JournalManager {
                             DraftStatus::Committing
                                 | DraftStatus::Committed
                                 | DraftStatus::CommittedUnverified
-                        ) || (include_approved && draft.status == DraftStatus::Approved);
+                        ) || (include_approved
+                            && draft.status == DraftStatus::Approved);
                         if counts {
                             total += draft_total_amount(&draft);
                         }
