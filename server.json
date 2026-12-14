@@ -3,7 +3,7 @@
   "name": "io.github.Shivvam/tallyprimemcp",
   "title": "TallyMCP: TallyPrime for AI agents",
   "description": "TallyPrime MCP server: read ledgers & reports, draft vouchers; human approves every write.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "websiteUrl": "https://www.tallymcp.pro/",
   "repository": {
     "url": "https://github.com/Shivvam/tallyprimemcp",
@@ -12,9 +12,9 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Shivvam/tallyprimemcp/releases/download/v1.0.0/tally-mcp.mcpb",
-      "version": "1.0.0",
-      "fileSha256": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+      "identifier": "https://github.com/Shivvam/tallyprimemcp/releases/download/v1.0.1/tally-mcp-1.0.1.mcpb",
+      "version": "1.0.1",
+      "fileSha256": "58210f3097422516e34511f8f13bb6ba156fa04f83c84682a1a18ee2d440303c",
       "transport": {
         "type": "stdio"
       }

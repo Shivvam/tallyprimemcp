@@ -205,6 +205,24 @@ jobs:
           # Generate SHA256 checksums
           sha256sum * > checksums.txt
 
+          # Keep server.json aligned with the released MCPB asset URL & SHA-256
+          MCPB_SHA=$(grep "tally-mcp-${VERSION}.mcpb" checksums.txt | head -n1 | awk '{print $1}')
+          python3 -c '
+          import json, sys
+          ver, tag, sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          with open("../server.json", "r") as f:
+              data = json.load(f)
+          data["version"] = ver
+          if data.get("packages"):
+              data["packages"][0]["version"] = ver
+              data["packages"][0]["identifier"] = f"https://github.com/Shivvam/tallyprimemcp/releases/download/{tag}/tally-mcp-{ver}.mcpb"
+              data["packages"][0]["fileSha256"] = sha
+          with open("../server.json", "w") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          ' "${VERSION}" "${TAG}" "${MCPB_SHA}"
+          cp ../server.json server.json
+
           # Generate structured release-manifest.json for tallymcp-web landing page
           cat <<EOF > release-manifest.json
           {
