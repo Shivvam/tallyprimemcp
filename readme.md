@@ -1,6 +1,6 @@
 # TallyMCP
 
-> Open-source MCP server that lets Claude, ChatGPT and other AI apps read your TallyPrime books and draft entries. Connect your accounting workflow using the **tally mcp server claude** integration—runs locally on your PC with zero cloud relay and strict human approval for all draft entries.
+> Open-source MCP server that lets Claude, ChatGPT and other AI apps read your TallyPrime books and draft entries—runs locally on your PC with zero cloud relay and human approval in default `approve` mode.
 
 | Fact | Value |
 |---|---|
@@ -20,7 +20,7 @@
 - Tally: Help → Settings → Connectivity → TallyPrime acts as **Both**, port **9000**; open a company.
 
 ```
-tally-mcp setup    # configures Claude Desktop (tally mcp server claude stdio), Cursor, Windsurf
+tally-mcp setup    # configures Claude Desktop, Cursor, Windsurf
 tally-mcp doctor   # 5 checks; fix hints on failure
 ```
 
@@ -68,7 +68,7 @@ tally-mcp doctor   # 5 checks; fix hints on failure
 
 ## Safety
 - Create-only: never edits or deletes Tally entries. Undo = new reversing entry.
-- AI can stage drafts; only a human approves (UI, phone, or explicit auto-under-limit policy).
+- AI stages drafts; in default `approve` mode nothing posts without your click (or enable `auto_under_limit` with enforced per-voucher and daily limits).
 - Every draft balances to ₹0.00; each commits at most once (journaled, idempotent).
 - Safety settings cannot be changed through any MCP tool.
 - Loopback only by default; no cloud relay; secrets in the OS credential store.
