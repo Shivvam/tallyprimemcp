@@ -129,9 +129,11 @@ impl JournalManager {
     }
 
     /// Sums voucher totals for drafts on `date` (YYYYMMDD) that count toward the daily limit.
+    /// When `company` is provided, only drafts matching that company (case-insensitive) are summed.
     pub fn daily_total_for_date(
         &self,
         date: &str,
+        company: Option<&str>,
         exclude_draft_id: Option<&str>,
         include_approved: bool,
     ) -> Result<Decimal, JournalError> {
@@ -147,6 +149,9 @@ impl JournalManager {
                 if let Ok(content) = fs::read_to_string(&path) {
                     if let Ok(draft) = serde_json::from_str::<VoucherDraft>(&content) {
                         if draft.date != date {
+                            continue;
+                        }
+                        if company.is_some_and(|c| !draft.company.eq_ignore_ascii_case(c)) {
                             continue;
                         }
                         if exclude_draft_id.is_some_and(|ex| ex == draft.draft_id) {

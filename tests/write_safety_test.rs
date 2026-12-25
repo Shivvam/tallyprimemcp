@@ -209,7 +209,7 @@ mod write_safety_tests {
             },
         ];
         let existing = journal
-            .daily_total_for_date("20261012", None, true)
+            .daily_total_for_date("20261012", Some("Acme Trading Pvt Ltd"), None, true)
             .unwrap();
         assert_eq!(existing, Decimal::from_str("400.00").unwrap());
         let val_res = validate_daily_total(&over_draft, existing, &cfg.safety);
@@ -224,7 +224,7 @@ mod write_safety_tests {
 
         let server = McpServer::with_journal(cfg, journal);
 
-        // Staging a 200.00 draft under auto_under_limit when 400.00 is already committed (400 + 200 > 500) must fail
+        // Staging a 200.00 draft under auto_under_limit when 400.00 is already committed (400 + 200 > 500) must leave it PendingApproval
         let draft_resp = server
             .handle_request(
                 "tools/call",
@@ -245,11 +245,17 @@ mod write_safety_tests {
                 serde_json::json!(1),
             )
             .await;
-        assert_eq!(draft_resp["result"]["isError"], serde_json::json!(true));
-        let draft_err_text = draft_resp["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(draft_err_text.contains("DAILY_LIMIT_EXCEEDED"));
+        let draft_text = draft_resp["result"]["content"][0]["text"].as_str().unwrap();
+        let draft_json: serde_json::Value = serde_json::from_str(draft_text).unwrap();
+        assert!(draft_text.contains("DAILY_LIMIT_EXCEEDED"));
+        let staged_id = draft_json["draft_id"].as_str().unwrap();
+        assert_eq!(
+            draft_json["status"],
+            serde_json::json!(DraftStatus::PendingApproval)
+        );
+        assert!(!staged_id.is_empty());
 
-        // Committing the pre-approved over-limit draft must also fail with DAILY_LIMIT_EXCEEDED
+        // Committing the pre-approved over-limit draft must still fail with DAILY_LIMIT_EXCEEDED
         let commit_resp = server
             .handle_request(
                 "tools/call",
@@ -265,6 +271,159 @@ mod write_safety_tests {
             .as_str()
             .unwrap();
         assert!(commit_err_text.contains("DAILY_LIMIT_EXCEEDED"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn auto_mode_rejects_over_daily_total() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "tallymcp_auto_over_daily_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let journal =
+            JournalManager::with_base_dir(temp_dir.clone()).expect("Failed to create temp journal");
+
+        // Pre-seed an Approved draft of 400.00 for Acme Trading Pvt Ltd on 20261012
+        let mut approved = make_valid_draft();
+        approved.draft_id = "d_approved_1".to_string();
+        approved.status = DraftStatus::Approved;
+        approved.entries = vec![
+            VoucherEntry {
+                ledger: "Hardware Purchases".to_string(),
+                amount: Decimal::from_str("-400.00").unwrap(),
+            },
+            VoucherEntry {
+                ledger: "Acme Corp".to_string(),
+                amount: Decimal::from_str("400.00").unwrap(),
+            },
+        ];
+        journal.save_draft(&approved).expect("save approved draft");
+
+        let mut cfg = Config::default();
+        cfg.safety.write_mode = "auto_under_limit".to_string();
+        cfg.safety.max_voucher_amount = 500.0;
+        cfg.safety.max_daily_total = 500.0;
+
+        let server = McpServer::with_journal(cfg, journal);
+        let resp = server
+            .handle_request(
+                "tools/call",
+                serde_json::json!({
+                    "name": "tally_draft_voucher",
+                    "arguments": {
+                        "company": "Acme Trading Pvt Ltd",
+                        "voucher_type": "Purchase",
+                        "date": "20261012",
+                        "number": "INV-1044",
+                        "party_ledger": "Acme Corp",
+                        "entries": [
+                            { "ledger": "Hardware Purchases", "amount": "-200.00" },
+                            { "ledger": "Acme Corp", "amount": "200.00" }
+                        ]
+                    }
+                }),
+                serde_json::json!(1),
+            )
+            .await;
+
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        let body: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            body["status"],
+            serde_json::json!(DraftStatus::PendingApproval)
+        );
+        assert!(text.contains("DAILY_LIMIT_EXCEEDED"));
+
+        let saved_id = body["draft_id"].as_str().unwrap();
+        let reader = JournalManager::with_base_dir(temp_dir.clone()).unwrap();
+        let saved = reader.get_draft(saved_id).unwrap();
+        assert_eq!(saved.status, DraftStatus::PendingApproval);
+        assert!(saved.approved_by.is_none());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn auto_mode_allows_under_total() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "tallymcp_auto_under_daily_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let journal =
+            JournalManager::with_base_dir(temp_dir.clone()).expect("Failed to create temp journal");
+
+        // Pre-seed 200.00 for Acme and 500.00 for another company (must not affect Acme's cap)
+        let mut acme_committed = make_valid_draft();
+        acme_committed.draft_id = "d_acme_1".to_string();
+        acme_committed.status = DraftStatus::Committed;
+        acme_committed.entries = vec![
+            VoucherEntry {
+                ledger: "Hardware Purchases".to_string(),
+                amount: Decimal::from_str("-200.00").unwrap(),
+            },
+            VoucherEntry {
+                ledger: "Acme Corp".to_string(),
+                amount: Decimal::from_str("200.00").unwrap(),
+            },
+        ];
+        journal.save_draft(&acme_committed).unwrap();
+
+        let mut other_company = make_valid_draft();
+        other_company.draft_id = "d_other_1".to_string();
+        other_company.company = "Other Co LLC".to_string();
+        other_company.status = DraftStatus::Committed;
+        other_company.entries = vec![
+            VoucherEntry {
+                ledger: "Hardware Purchases".to_string(),
+                amount: Decimal::from_str("-500.00").unwrap(),
+            },
+            VoucherEntry {
+                ledger: "Other Supplier".to_string(),
+                amount: Decimal::from_str("500.00").unwrap(),
+            },
+        ];
+        journal.save_draft(&other_company).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.safety.write_mode = "auto_under_limit".to_string();
+        cfg.safety.max_voucher_amount = 500.0;
+        cfg.safety.max_daily_total = 500.0;
+
+        let server = McpServer::with_journal(cfg, journal);
+        let resp = server
+            .handle_request(
+                "tools/call",
+                serde_json::json!({
+                    "name": "tally_draft_voucher",
+                    "arguments": {
+                        "company": "Acme Trading Pvt Ltd",
+                        "voucher_type": "Purchase",
+                        "date": "20261012",
+                        "number": "INV-1045",
+                        "party_ledger": "Acme Corp",
+                        "entries": [
+                            { "ledger": "Hardware Purchases", "amount": "-250.00" },
+                            { "ledger": "Acme Corp", "amount": "250.00" }
+                        ]
+                    }
+                }),
+                serde_json::json!(1),
+            )
+            .await;
+
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        let body: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(body["status"], serde_json::json!(DraftStatus::Approved));
+
+        let saved_id = body["draft_id"].as_str().unwrap();
+        let reader = JournalManager::with_base_dir(temp_dir.clone()).unwrap();
+        let saved = reader.get_draft(saved_id).unwrap();
+        assert_eq!(saved.status, DraftStatus::Approved);
+        assert_eq!(
+            saved.approved_by.as_deref(),
+            Some("policy:auto_under_limit")
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

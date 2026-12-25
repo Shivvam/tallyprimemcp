@@ -1461,24 +1461,20 @@ impl McpServer {
                 if self.config.safety.write_mode == "auto_under_limit" {
                     let existing_total = self
                         .journal
-                        .daily_total_for_date(date, None, true)
+                        .daily_total_for_date(date, Some(company), None, true)
                         .unwrap_or(Decimal::ZERO);
                     if let Err(val_err) =
                         validate_daily_total(&draft, existing_total, &self.config.safety)
                     {
-                        let err = ErrorResponse::new(
-                            "DAILY_LIMIT_EXCEEDED",
-                            &format!("{}", val_err),
-                            "Daily auto_under_limit total exceeded. Raise max_daily_total or use approve mode.",
-                        );
-                        return json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": { "isError": true, "content": [{ "type": "text", "text": serde_json::to_string(&err).unwrap() }] }
-                        });
+                        draft.status = DraftStatus::PendingApproval;
+                        draft.warnings.push(format!(
+                            "DAILY_LIMIT_EXCEEDED: {}. Left pending approval; raise max_daily_total or approve manually.",
+                            val_err
+                        ));
+                    } else {
+                        draft.status = DraftStatus::Approved;
+                        draft.approved_by = Some("policy:auto_under_limit".to_string());
                     }
-                    draft.status = DraftStatus::Approved;
-                    draft.approved_by = Some("policy:auto_under_limit".to_string());
                 } else {
                     draft.status = DraftStatus::PendingApproval;
                 }
@@ -1658,7 +1654,12 @@ impl McpServer {
 
                         let existing_total = self
                             .journal
-                            .daily_total_for_date(&draft.date, Some(draft_id), false)
+                            .daily_total_for_date(
+                                &draft.date,
+                                Some(&draft.company),
+                                Some(draft_id),
+                                false,
+                            )
                             .unwrap_or(Decimal::ZERO);
                         if let Err(val_err) =
                             validate_daily_total(&draft, existing_total, &self.config.safety)
